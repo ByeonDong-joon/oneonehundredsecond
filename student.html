@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>100분의 1초 - 참가</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link
+        href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800&family=Noto+Sans+KR:wght@400;600;700&display=swap"
+        rel="stylesheet">
+</head>
+
+<body>
+    <div class="student-container">
+        <!-- Join Section -->
+        <section class="join-section glass-card" id="joinSection">
+            <h1>⏱️ 100분의 1초</h1>
+            <div>
+                <input type="text" id="nameInput" placeholder="이름을 입력하세요" maxlength="10" autofocus>
+            </div>
+            <button class="btn btn-primary" id="btnJoin">🎮 참가하기</button>
+        </section>
+
+        <!-- Game Section -->
+        <section class="game-section glass-card" id="gameSection">
+            <h2 id="playerName"></h2>
+
+            <div class="target-display">
+                목표: <span id="targetDisplay">00.50</span>초
+            </div>
+
+            <div class="student-timer" id="studentTimer">00.00</div>
+
+            <div id="roundInfo" class="timer-status">대기 중...</div>
+
+            <button class="press-button" id="pressButton" disabled>
+                눌러!
+            </button>
+
+            <div class="result-display glass-card" id="resultDisplay" style="display: none;">
+                <div class="time" id="resultTime">00.00</div>
+                <div class="score" id="resultScore">0</div>
+                <div class="score-label">점</div>
+            </div>
+
+            <p class="waiting-message" id="waitingMessage" style="display: none;">
+                다음 라운드를 기다리는 중...
+            </p>
+        </section>
+    </div>
+
+    <!-- Firebase SDK -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <script src="firebase-config.js"></script>
+
+    <script>
+        // Initialize Firebase
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        // DOM Elements
+        const joinSection = document.getElementById('joinSection');
+        const gameSection = document.getElementById('gameSection');
+        const nameInput = document.getElementById('nameInput');
+        const btnJoin = document.getElementById('btnJoin');
+        const playerName = document.getElementById('playerName');
+        const targetDisplay = document.getElementById('targetDisplay');
+        const studentTimer = document.getElementById('studentTimer');
+        const roundInfo = document.getElementById('roundInfo');
+        const pressButton = document.getElementById('pressButton');
+        const resultDisplay = document.getElementById('resultDisplay');
+        const resultTime = document.getElementById('resultTime');
+        const resultScore = document.getElementById('resultScore');
+        const waitingMessage = document.getElementById('waitingMessage');
+
+        // State
+        let playerId = null;
+        let playerNameText = '';
+        let gameActive = false;
+        let roundActive = false;
+        let hasSubmitted = false;
+        let currentRound = 0;
+        let targetCentisecond = 50;
+        let timeMin = 15;
+        let timeMax = 20;
+        let currentTime = 0;
+
+        // Join Game
+        function joinGame() {
+            const name = nameInput.value.trim();
+            if (!name) {
+                alert('이름을 입력해주세요!');
+                return;
+            }
+
+            playerNameText = name;
+
+            // Generate unique ID
+            playerId = db.ref('students').push().key;
+
+            // Register student
+            db.ref(`students/${playerId}`).set({
+                name: name,
+                joinedAt: Date.now(),
+                submitted: false
+            });
+
+            // Handle disconnect
+            db.ref(`students/${playerId}`).onDisconnect().remove();
+
+            // Show game section
+            joinSection.style.display = 'none';
+            gameSection.classList.add('active');
+            playerName.textContent = `👋 ${name}`;
+
+            // Start listening to game state
+            listenToGame();
+        }
+
+        // Listen to game state
+        function listenToGame() {
+            // Listen to timer
+            db.ref('game/currentTime').on('value', (snapshot) => {
+                const time = snapshot.val();
+                if (time !== null && gameActive) {
+                    updateTimer(time);
+                }
+            });
+
+            // Listen to game state
+            db.ref('game').on('value', (snapshot) => {
+                const game = snapshot.val();
+                if (!game) return;
+
+                gameActive = game.isRunning || false;
+                const newRound = game.currentRound || 0;
+                roundActive = game.roundActive || false;
+                targetCentisecond = game.targetCentisecond || 50;
+                timeMin = game.timeMin || 15;
+                timeMax = game.timeMax || 20;
+
+                // Update target display with time range info
+                targetDisplay.textContent = `XX.${String(targetCentisecond).padStart(2, '0')}초 (입력: ${timeMin}~${timeMax}초)`;
+
+                // Check if new round started
+                if (newRound !== currentRound) {
+                    currentRound = newRound;
+                    hasSubmitted = false;
+                    resultDisplay.style.display = 'none';
+                    waitingMessage.style.display = 'none';
+                }
+
+                updateUI(game);
+            });
+
+            // Listen to results
+            db.ref(`results/${playerId}`).on('value', (snapshot) => {
+                const result = snapshot.val();
+                if (result && result.round === currentRound) {
+                    showResult(result);
+                }
+            });
+        }
+
+        // Update timer display
+        function updateTimer(time) {
+            currentTime = time;
+            const seconds = Math.floor(time / 100);
+            const centiseconds = time % 100;
+            studentTimer.textContent =
+                String(seconds).padStart(2, '0') + '.' +
+                String(centiseconds).padStart(2, '0');
+        }
+
+        // Check if current time is within valid input range
+        function isInValidRange() {
+            const minTime = timeMin * 100;
+            const maxTime = timeMax * 100; // 정확히 X.00초에서 종료
+            return currentTime >= minTime && currentTime < maxTime;
+        }
+
+        // Update UI based on game state
+        function updateUI(game) {
+            if (!gameActive) {
+                roundInfo.textContent = '게임 대기 중...';
+                pressButton.disabled = true;
+                pressButton.textContent = '대기';
+                return;
+            }
+
+            if (hasSubmitted) {
+                pressButton.disabled = true;
+                pressButton.textContent = '제출 완료';
+                return;
+            }
+
+            if (roundActive) {
+                const inRange = isInValidRange();
+                roundInfo.textContent = `라운드 ${currentRound} / ${game.totalRounds} ${inRange ? '(입력 가능!)' : `(${timeMin}초부터 입력)`
+                    }`;
+                pressButton.disabled = !inRange;
+                pressButton.textContent = inRange ? '눌러!' : '대기';
+
+                // Change button color based on range
+                if (inRange) {
+                    pressButton.style.background = 'linear-gradient(135deg, var(--accent-primary), #00cc6a)';
+                } else {
+                    pressButton.style.background = 'var(--text-secondary)';
+                }
+            } else {
+                // 라운드 종료 또는 일시정지 상태
+                const isPaused = game.roundPaused || false;
+                if (isPaused && !hasSubmitted) {
+                    roundInfo.textContent = '시간 초과! 다음 라운드 대기 중...';
+                } else if (hasSubmitted) {
+                    roundInfo.textContent = '다음 라운드 대기 중...';
+                } else {
+                    roundInfo.textContent = '라운드 종료';
+                }
+                pressButton.disabled = true;
+                pressButton.textContent = '대기';
+                pressButton.style.background = 'var(--text-secondary)';
+            }
+        }
+
+        // Submit timing
+        function submitTiming() {
+            if (!gameActive || !roundActive || hasSubmitted) return;
+
+            // Check if in valid range
+            if (!isInValidRange()) {
+                return; // 범위 밖이면 입력 무시
+            }
+
+            hasSubmitted = true;
+            pressButton.disabled = true;
+            pressButton.textContent = '제출 완료';
+
+            // Get current time from display
+            const timeText = studentTimer.textContent;
+            const [sec, cs] = timeText.split('.');
+            const totalCentiseconds = parseInt(sec) * 100 + parseInt(cs);
+
+            // Submit to Firebase
+            db.ref(`submissions/${playerId}`).set({
+                time: totalCentiseconds,
+                timestamp: Date.now()
+            });
+        }
+
+        // Show result
+        function showResult(result) {
+            // 미입력 처리
+            if (result.missed) {
+                resultTime.textContent = '미입력';
+                resultScore.textContent = '0';
+                resultScore.style.color = 'var(--accent-warning)';
+            } else {
+                const seconds = Math.floor(result.submittedTime / 100);
+                const centiseconds = result.submittedTime % 100;
+
+                resultTime.textContent =
+                    String(seconds).padStart(2, '0') + '.' +
+                    String(centiseconds).padStart(2, '0') + '초';
+
+                resultScore.textContent = result.score;
+
+                // Color based on score
+                if (result.score >= 45) {
+                    resultScore.style.color = 'var(--accent-gold)';
+                } else if (result.score >= 30) {
+                    resultScore.style.color = 'var(--accent-primary)';
+                } else {
+                    resultScore.style.color = 'var(--accent-warning)';
+                }
+            }
+
+            resultDisplay.style.display = 'block';
+            waitingMessage.style.display = 'block';
+        }
+
+        // Event Listeners
+        btnJoin.addEventListener('click', joinGame);
+
+        nameInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                joinGame();
+            }
+        });
+
+        pressButton.addEventListener('click', submitTiming);
+
+        // Keyboard shortcuts
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.code === 'Enter') {
+                // Prevent if in name input
+                if (document.activeElement === nameInput) return;
+
+                e.preventDefault();
+                submitTiming();
+            }
+        });
+
+        // Touch support
+        pressButton.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            submitTiming();
+        });
+    </script>
+</body>
+
+</html>
